@@ -19,6 +19,20 @@ func inkColor(on hex: String) -> Color {
     Contrast.useWhiteText(on: hex) ? .white : .black
 }
 
+extension View {
+    /// Lays the seat out in its own orientation, then turns it so a 90° step still fills the same rectangle.
+    func seatRotation(quarterTurns: Int, in rect: CGRect) -> some View {
+        let turns = ((quarterTurns % 4) + 4) % 4
+        let swapped = turns % 2 == 1
+        return frame(width: swapped ? rect.height : rect.width, height: swapped ? rect.width : rect.height)
+            .rotationEffect(.degrees(Double(turns) * 90))
+            .frame(width: rect.width, height: rect.height)
+            .clipped()
+            .contentShape(Rectangle())
+            .position(x: rect.midX, y: rect.midY)
+    }
+}
+
 func buttonFill(on hex: String) -> Color {
     let channels = Contrast.channels(hex)
     let mix: (Double) -> Double = Contrast.useWhiteText(on: hex)
@@ -60,7 +74,6 @@ struct MenuCard: View {
 
 struct RepeatButton: View {
     var title: String
-    var color: Color
     var text: Color
     var action: () -> Void
 
@@ -69,7 +82,10 @@ struct RepeatButton: View {
             .font(.system(size: 44, weight: .medium))
             .foregroundColor(text)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(color))
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(text, lineWidth: 2)
+            )
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -110,5 +126,69 @@ final class PressRepeater: ObservableObject {
 enum Haptic {
     static func tap() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+}
+
+struct AppTabBar: View {
+    @Binding var selection: AppTab
+    var game: GameSession?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(Color.white.opacity(0.14))
+                .frame(height: 0.5)
+            HStack(spacing: 0) {
+                item(.home, "Início", "house.fill", live: false)
+                item(.settings, "Ajustes", "gearshape.fill", live: false)
+                item(.results, "Resultados", "chart.bar.fill", live: false)
+                item(.play, playTitle, playIcon, live: game?.finished == false)
+            }
+            .padding(.top, 7)
+            .padding(.bottom, 4)
+        }
+        .background(Color.black.ignoresSafeArea(edges: .bottom))
+    }
+
+    private var playTitle: String {
+        game == nil ? "Jogar" : "Mesa"
+    }
+
+    private var playIcon: String {
+        game == nil ? "plus.circle.fill" : "square.grid.2x2.fill"
+    }
+
+    private func item(_ tab: AppTab, _ title: String, _ icon: String, live: Bool) -> some View {
+        let selected = selection == tab
+        return Button {
+            if selection != tab {
+                Haptic.tap()
+                selection = tab
+            }
+        } label: {
+            VStack(spacing: 4) {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: icon)
+                        .font(.system(size: 20, weight: .semibold))
+                        .frame(height: 22)
+                    if live {
+                        Circle()
+                            .fill(Theme.amber)
+                            .frame(width: 7, height: 7)
+                            .offset(x: 4, y: -2)
+                    }
+                }
+                Text(title)
+                    .font(.system(size: 10, weight: selected ? .bold : .medium))
+                    .lineLimit(1)
+            }
+            .foregroundColor(selected ? .white : Color.white.opacity(0.42))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PlainButtonStyle())
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

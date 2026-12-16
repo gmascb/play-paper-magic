@@ -6,7 +6,7 @@ struct PlayPaperMagicApp: App {
 
     var body: some Scene {
         WindowGroup {
-            HomeView()
+            RootView()
                 .environmentObject(store)
                 .accentColor(Theme.amber)
                 .preferredColorScheme(.dark)

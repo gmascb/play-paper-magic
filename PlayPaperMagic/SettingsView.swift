@@ -10,21 +10,20 @@ struct SettingsView: View {
                     .font(.system(size: 15))
                     .foregroundColor(.white.opacity(0.62))
 
-                stepper("Jogadores: \(store.settings.playerCount)", value: \.playerCount, range: 2...7)
+                stepper("Jogadores: \(store.settings.playerCount)", value: \.playerCount, range: 2...6)
                 stepper("Vida inicial: \(store.settings.startingLife)", value: \.startingLife, range: 1...999)
-                Stepper(value: minutesBinding, in: 0...240) {
+                Stepper(value: minutesBinding, in: 0...240, step: 5) {
                     Text(timeTitle)
                         .foregroundColor(.white)
                         .font(.system(size: 17))
                 }
-
-                Toggle(isOn: setting(\.planechase)) {
-                    Text("Planechase")
+                Stepper(value: bonusBinding, in: 0...180) {
+                    Text(bonusTitle)
                         .foregroundColor(.white)
+                        .font(.system(size: 17))
                 }
-                .toggleStyle(SwitchToggleStyle(tint: Theme.amber))
 
-                Text("A prioridade sempre passa no sentido horário. 0 minutos desliga o relógio. O tempo só corre para quem está com a prioridade, e em 0 segundos o jogador sai.")
+                Text("A prioridade sempre passa no sentido horário. 0 minutos desliga o relógio. O tempo só corre para quem está com a prioridade, e em 0 segundos o jogador sai. O tempo extra entra no relógio de quem passa a prioridade, então quem joga rápido acumula tempo.")
                     .font(.system(size: 15))
                     .foregroundColor(.white.opacity(0.62))
 
@@ -32,7 +31,7 @@ struct SettingsView: View {
                     .font(.system(size: 15))
                     .foregroundColor(.white.opacity(0.62))
 
-                Text("Paper Magic 1.0 · iPadOS 15 ou mais novo")
+                Text("Play Paper Magic 1.0 · iPadOS 15 ou mais novo")
                     .font(.system(size: 13))
                     .foregroundColor(.white.opacity(0.4))
             }
@@ -55,11 +54,26 @@ struct SettingsView: View {
         }
     }
 
+    private var bonusTitle: String {
+        let seconds = store.settings.bonusSeconds ?? 0
+        return seconds == 0 ? "Tempo extra ao passar: nenhum" : "Tempo extra ao passar: \(seconds) s"
+    }
+
     private var minutesBinding: Binding<Int> {
         Binding(
             get: { store.settings.secondsPerPlayer / 60 },
             set: { newValue in
                 store.settings.secondsPerPlayer = newValue * 60
+                store.saveSoon()
+            }
+        )
+    }
+
+    private var bonusBinding: Binding<Int> {
+        Binding(
+            get: { store.settings.bonusSeconds ?? 0 },
+            set: { newValue in
+                store.settings.bonusSeconds = newValue
                 store.saveSoon()
             }
         )

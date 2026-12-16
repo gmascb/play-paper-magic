@@ -16,6 +16,20 @@ struct SeatDraft: Identifiable, Equatable {
     var partner: String
 }
 
+enum AppTab: Hashable {
+    case home
+    case settings
+    case results
+    case play
+}
+
+struct LifePulse: Equatable {
+    var delta: Int
+    var token: UUID
+    var updated: Date
+    var eventID: UUID?
+}
+
 @MainActor
 final class AppStore: ObservableObject {
     @Published var settings: AppSettings
@@ -23,11 +37,13 @@ final class AppStore: ObservableObject {
     @Published var presets: [Preset]
     @Published var history: [MatchRecord]
     @Published var game: GameSession?
-    @Published var showingGame = false
+    @Published var tab: AppTab = .home
+    @Published var lifePulses: [UUID: LifePulse] = [:]
 
     private let fileURL: URL
     private var saveWork: DispatchWorkItem?
     private var ticksSinceSave = 0
+    private var skippedResultID: UUID?
 
     init() {
         let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -36,11 +52,16 @@ final class AppStore: ObservableObject {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         fileURL = directory.appendingPathComponent("save.json")
 
+        var droppedPlanechasePreset = false
         if let data = try? Data(contentsOf: fileURL),
            let saved = try? JSONDecoder().decode(SaveFile.self, from: data) {
             settings = saved.settings
             players = saved.players
-            presets = saved.presets
+            let keptPresets = saved.presets.filter {
+                $0.name.compare("Planechase", options: .caseInsensitive) != .orderedSame
+            }
+            presets = keptPresets
+            droppedPlanechasePreset = keptPresets.count != saved.presets.count
             history = saved.history
             game = saved.game
         } else {
@@ -55,14 +76,30 @@ final class AppStore: ObservableObject {
                 try? FileManager.default.moveItem(at: fileURL, to: broken)
             }
         }
+        let seated = min(TableLayout.maximumPlayers, max(TableLayout.minimumPlayers, settings.playerCount))
+        if settings.playerCount != seated {
+            settings.playerCount = seated
+            droppedPlanechasePreset = true
+        }
+        if settings.appliedClockDefault != true {
+            if settings.secondsPerPlayer == 0 {
+                settings.secondsPerPlayer = 15 * 60
+            }
+            for index in presets.indices where presets[index].secondsPerPlayer == 0 {
+                presets[index].secondsPerPlayer = 15 * 60
+            }
+            settings.appliedClockDefault = true
+            droppedPlanechasePreset = true
+        }
+        if droppedPlanechasePreset { saveNow() }
     }
 
     static func defaultPresets() -> [Preset] {
         [
-            Preset(id: UUID(), name: "Commander", playerCount: 4, startingLife: 40, planechase: false, secondsPerPlayer: 0),
-            Preset(id: UUID(), name: "Commander a três", playerCount: 3, startingLife: 40, planechase: false, secondsPerPlayer: 0),
-            Preset(id: UUID(), name: "Duelo", playerCount: 2, startingLife: 20, planechase: false, secondsPerPlayer: 0),
-            Preset(id: UUID(), name: "Planechase", playerCount: 4, startingLife: 40, planechase: true, secondsPerPlayer: 0),
+            Preset(id: UUID(), name: "Commander", playerCount: 4, startingLife: 40, secondsPerPlayer: 15 * 60, bonusSeconds: 0),
+            Preset(id: UUID(), name: "Commander a trois", playerCount: 3, startingLife: 40, secondsPerPlayer: 15 * 60, bonusSeconds: 0),
+            Preset(id: UUID(), name: "Brawl", playerCount: 2, startingLife: 25, secondsPerPlayer: 15 * 60, bonusSeconds: 0),
+            Preset(id: UUID(), name: "Standard", playerCount: 2, startingLife: 20, secondsPerPlayer: 15 * 60, bonusSeconds: 0),
         ]
     }
 
@@ -130,7 +167,7 @@ final class AppStore: ObservableObject {
         saveSoon()
     }
 
-    func startGame(drafts: [SeatDraft], life: Int, seconds: Int, planechase: Bool) {
+    func startGame(drafts: [SeatDraft], life: Int, seconds: Int, bonus: Int) {
         let players = drafts.enumerated().map { index, draft -> GamePlayer in
             let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
             let commander = draft.commander.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -151,7 +188,8 @@ final class AppStore: ObservableObject {
                 isEliminated: false,
                 eliminationReason: nil,
                 timeRemaining: seconds,
-                damages: []
+                damages: [],
+                quarterTurns: nil
             )
         }
         game = GameSession(
@@ -160,9 +198,8 @@ final class AppStore: ObservableObject {
             activeIndex: 0,
             startingLife: life,
             secondsPerPlayer: seconds,
-            planechase: planechase,
-            planeName: "",
-            lastRoll: nil,
+            bonusSeconds: max(0, bonus),
+            lifeLog: [],
             startedAt: Date(),
             finished: false,
             autoFinished: false,
@@ -170,27 +207,66 @@ final class AppStore: ObservableObject {
             winnerID: nil,
             lastUndo: nil
         )
-        showingGame = true
+        tab = .play
+        lifePulses = [:]
         saveNow()
     }
 
     func clearGame() {
         game = nil
-        showingGame = false
+        lifePulses = [:]
         saveNow()
     }
 
     func changeLife(playerID: UUID, delta: Int) {
-        mutate { game in
-            guard !game.finished, let index = game.players.firstIndex(where: { $0.id == playerID }) else { return }
-            game.players[index].life += delta
-        }
+        applyLifeChange(playerID: playerID, delta: delta)
     }
 
     func setLife(playerID: UUID, value: Int) {
+        guard let current = game?.players.first(where: { $0.id == playerID })?.life else { return }
+        applyLifeChange(playerID: playerID, delta: value - current)
+    }
+
+    func clearLifePulse(playerID: UUID, token: UUID) {
+        guard lifePulses[playerID]?.token == token else { return }
+        lifePulses[playerID] = nil
+    }
+
+    private func applyLifeChange(playerID: UUID, delta: Int) {
+        guard delta != 0 else { return }
+        let now = Date()
+        var burst = 0
+        var applied = false
         mutate { game in
             guard !game.finished, let index = game.players.firstIndex(where: { $0.id == playerID }) else { return }
-            game.players[index].life = value
+            applied = true
+            game.players[index].life += delta
+            var log = game.lifeLog ?? []
+            burst = recordChange(
+                in: &log,
+                player: game.players[index],
+                kind: .life,
+                delta: delta,
+                after: game.players[index].life,
+                now: now
+            )
+            game.lifeLog = log
+        }
+        guard applied else { return }
+        if burst == 0 {
+            lifePulses[playerID] = nil
+        } else {
+            lifePulses[playerID] = LifePulse(delta: burst, token: UUID(), updated: now, eventID: nil)
+        }
+    }
+
+    func rotateSeat(playerID: UUID) {
+        mutate { game in
+            guard let index = game.players.firstIndex(where: { $0.id == playerID }) else { return }
+            let slots = TableLayout.slots(for: game.players.count)
+            let fallback = slots.indices.contains(index) ? TableLayout.defaultQuarterTurns(row: slots[index].row) : 0
+            let current = game.players[index].quarterTurns ?? fallback
+            game.players[index].quarterTurns = (current + 1) % 4
         }
     }
 
@@ -201,16 +277,79 @@ final class AppStore: ObservableObject {
         }
     }
 
+    func setPlayerName(playerID: UUID, name: String) {
+        mutate { game in
+            guard let index = game.players.firstIndex(where: { $0.id == playerID }) else { return }
+            game.players[index].name = name
+        }
+    }
+
     func setPoison(playerID: UUID, value: Int) {
-        setCounter(playerID: playerID) { $0.poison = max(0, value) }
+        changeCounter(playerID: playerID, kind: .poison, value: max(0, value)) { $0.poison = $1 }
     }
 
     func setExperience(playerID: UUID, value: Int) {
-        setCounter(playerID: playerID) { $0.experience = max(0, value) }
+        changeCounter(playerID: playerID, kind: .experience, value: max(0, value)) { $0.experience = $1 }
     }
 
     func setRad(playerID: UUID, value: Int) {
-        setCounter(playerID: playerID) { $0.rad = max(0, value) }
+        changeCounter(playerID: playerID, kind: .rad, value: max(0, value)) { $0.rad = $1 }
+    }
+
+    private func changeCounter(playerID: UUID, kind: MoveKind, value: Int, write: (inout GamePlayer, Int) -> Void) {
+        let now = Date()
+        mutate { game in
+            guard !game.finished, let index = game.players.firstIndex(where: { $0.id == playerID }) else { return }
+            let before: Int
+            switch kind {
+            case .poison: before = game.players[index].poison
+            case .experience: before = game.players[index].experience
+            case .rad: before = game.players[index].rad
+            case .life: before = game.players[index].life
+            }
+            let delta = value - before
+            guard delta != 0 else { return }
+            write(&game.players[index], value)
+            var log = game.lifeLog ?? []
+            _ = recordChange(
+                in: &log,
+                player: game.players[index],
+                kind: kind,
+                delta: delta,
+                after: value,
+                now: now
+            )
+            game.lifeLog = log
+        }
+    }
+
+    private func recordChange(in log: inout [LifeEvent], player: GamePlayer, kind: MoveKind, delta: Int, after: Int, now: Date) -> Int {
+        if let last = log.indices.last,
+           log[last].playerID == player.id,
+           (log[last].kind ?? .life) == kind,
+           now.timeIntervalSince(log[last].date) < 5 {
+            let next = log[last].delta + delta
+            if next == 0 {
+                log.remove(at: last)
+                return 0
+            }
+            log[last].delta = next
+            log[last].lifeAfter = after
+            log[last].playerName = player.name
+            log[last].date = now
+            log[last].kind = kind
+            return next
+        }
+        log.append(LifeEvent(
+            id: UUID(),
+            date: now,
+            playerID: player.id,
+            playerName: player.name,
+            delta: delta,
+            lifeAfter: after,
+            kind: kind
+        ))
+        return delta
     }
 
     func setCommanderName(playerID: UUID, commanderID: UUID, name: String) {
@@ -224,7 +363,7 @@ final class AppStore: ObservableObject {
     func addCommander(playerID: UUID) {
         mutate { game in
             guard let index = game.players.firstIndex(where: { $0.id == playerID }),
-                  game.players[index].commanders.count < 8 else { return }
+                  game.players[index].commanders.count < 2 else { return }
             game.players[index].commanders.append(CommanderCard(id: UUID(), name: ""))
         }
     }
@@ -247,6 +386,10 @@ final class AppStore: ObservableObject {
     func passPriority() {
         mutate { game in
             guard !game.finished else { return }
+            let bonus = game.bonusSeconds ?? 0
+            if game.timerEnabled, bonus > 0, game.players.indices.contains(game.activeIndex), !game.players[game.activeIndex].isEliminated {
+                game.players[game.activeIndex].timeRemaining += bonus
+            }
             game.pass()
         }
     }
@@ -257,17 +400,6 @@ final class AppStore: ObservableObject {
 
     func rejoin(playerID: UUID) {
         mutate { $0.rejoin(playerID: playerID) }
-    }
-
-    func rollPlane() {
-        mutate { game in
-            guard game.planechase, !game.finished else { return }
-            game.rollPlane()
-        }
-    }
-
-    func setPlaneName(_ name: String) {
-        mutate { $0.planeName = name }
     }
 
     func endManually(winnerID: UUID?) {
@@ -292,7 +424,30 @@ final class AppStore: ObservableObject {
         }
         game = current
         history.removeAll { $0.gameID == gameID }
+        skippedResultID = nil
         saveNow()
+    }
+
+    func recordResult() {
+        guard let game, game.finished else { return }
+        guard !history.contains(where: { $0.gameID == game.id }) else { return }
+        history.insert(game.makeRecord(), at: 0)
+        if history.count > 500 {
+            history = Array(history.prefix(500))
+        }
+        saveNow()
+    }
+
+    func hasRecordedResult(gameID: UUID) -> Bool {
+        history.contains { $0.gameID == gameID }
+    }
+
+    func shouldOfferResult(gameID: UUID) -> Bool {
+        skippedResultID != gameID && !hasRecordedResult(gameID: gameID)
+    }
+
+    func skipResult() {
+        skippedResultID = game?.id
     }
 
     func tick() {
@@ -306,19 +461,17 @@ final class AppStore: ObservableObject {
         if ended || ticksSinceSave >= 5 { ticksSinceSave = 0 }
     }
 
+    func deleteMatch(id: UUID) {
+        history.removeAll { $0.id == id }
+        saveNow()
+    }
+
     func clearHistory() {
         history = []
         saveNow()
     }
 
     var deckStats: [DeckStat] { MatchStats.decks(from: history) }
-
-    private func setCounter(playerID: UUID, apply: (inout GamePlayer) -> Void) {
-        mutate { game in
-            guard let index = game.players.firstIndex(where: { $0.id == playerID }) else { return }
-            apply(&game.players[index])
-        }
-    }
 
     private func mutate(_ body: (inout GameSession) -> Void) {
         guard var current = game else { return }
@@ -329,12 +482,6 @@ final class AppStore: ObservableObject {
 
     private func commit(previousFinished: Bool, next: GameSession, immediate: Bool) {
         let next = next
-        if next.finished && !previousFinished {
-            history.insert(next.makeRecord(), at: 0)
-            if history.count > 500 {
-                history = Array(history.prefix(500))
-            }
-        }
         game = next
         if immediate {
             saveNow()

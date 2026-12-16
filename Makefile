@@ -8,7 +8,15 @@ UDID := $(shell xcrun simctl list devices available | sed -n 's/.*$(SIMULATOR) (
 
 .PHONY: start stop rebuild build boot install launch
 
-start: boot build install launch
+start:
+	@echo "==> Compilando"
+	@$(MAKE) build
+	@echo "==> Ligando o simulador $(SIMULATOR)"
+	@$(MAKE) boot
+	@echo "==> Instalando e abrindo"
+	@$(MAKE) install
+	@$(MAKE) launch
+	@echo "App aberto."
 
 stop:
 	@xcrun simctl terminate $(UDID) $(BUNDLE) >/dev/null 2>&1 || true
@@ -39,6 +47,7 @@ build:
 boot:
 	@test -n "$(UDID)" || (echo "Simulador '$(SIMULATOR)' não encontrado." && exit 1)
 	@xcrun simctl boot $(UDID) >/dev/null 2>&1 || true
+	@echo "Esperando o simulador ficar pronto..."
 	@xcrun simctl bootstatus $(UDID) -b
 	@open -a Simulator --args -CurrentDeviceUDID $(UDID)
 

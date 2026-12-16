@@ -1,12 +1,44 @@
 import SwiftUI
 
+struct RootView: View {
+    @EnvironmentObject private var store: AppStore
+
+    var body: some View {
+        Group {
+            switch store.tab {
+            case .home:
+                HomeView()
+            case .settings:
+                NavigationView { SettingsView() }
+                    .navigationViewStyle(StackNavigationViewStyle())
+            case .results:
+                NavigationView { DashboardView() }
+                    .navigationViewStyle(StackNavigationViewStyle())
+            case .play:
+                if store.game != nil {
+                    GameView()
+                } else {
+                    NavigationView { NewGameView() }
+                        .navigationViewStyle(StackNavigationViewStyle())
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            AppTabBar(selection: $store.tab, game: store.game)
+        }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .background(Theme.background.ignoresSafeArea())
+    }
+}
+
 struct HomeView: View {
     @EnvironmentObject private var store: AppStore
 
     var body: some View {
         NavigationView {
             VStack(spacing: 0) {
-                Text("Paper Magic")
+                Text("Play Paper Magic")
                     .font(.system(size: 34, weight: .bold))
                     .foregroundColor(.white)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -16,7 +48,7 @@ struct HomeView: View {
 
                 if store.game != nil {
                     Button {
-                        store.showingGame = true
+                        store.tab = .play
                     } label: {
                         menuLabel(store.game?.finished == true ? "Ver resultado" : "Continuar partida")
                     }
@@ -24,13 +56,24 @@ struct HomeView: View {
                     divider
                 }
 
-                NavigationLink(destination: NewGameView()) {
-                    menuLabel("Novo jogo")
+                if store.game == nil {
+                    Button {
+                        store.tab = .play
+                    } label: {
+                        menuLabel("Novo jogo")
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                } else {
+                    NavigationLink(destination: NewGameView()) {
+                        menuLabel("Novo jogo")
+                    }
+                    .buttonStyle(PlainButtonStyle())
                 }
-                .buttonStyle(PlainButtonStyle())
                 divider
 
-                NavigationLink(destination: SettingsView()) {
+                Button {
+                    store.tab = .settings
+                } label: {
                     menuLabel("Ajustes")
                 }
                 .buttonStyle(PlainButtonStyle())
@@ -42,7 +85,9 @@ struct HomeView: View {
                 .buttonStyle(PlainButtonStyle())
                 divider
 
-                NavigationLink(destination: DashboardView()) {
+                Button {
+                    store.tab = .results
+                } label: {
                     menuLabel("Resultados")
                 }
                 .buttonStyle(PlainButtonStyle())
@@ -53,10 +98,6 @@ struct HomeView: View {
             .navigationBarHidden(true)
         }
         .navigationViewStyle(StackNavigationViewStyle())
-        .fullScreenCover(isPresented: $store.showingGame) {
-            GameView()
-                .environmentObject(store)
-        }
     }
 
     private func menuLabel(_ title: String) -> some View {

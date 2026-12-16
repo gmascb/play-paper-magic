@@ -33,15 +33,6 @@ enum Mats {
         "#6B3A2A",
     ]
 
-    static let picker = seats + [
-        "#F4F1EA",
-        "#F3D27A",
-        "#D7E8D4",
-        "#F0C7C2",
-        "#D6E2F0",
-        "#2B2F36",
-    ]
-
     static func color(for index: Int) -> String {
         seats[index % seats.count]
     }
@@ -57,7 +48,7 @@ struct TableSlot: Identifiable, Equatable {
 
 enum TableLayout {
     static let minimumPlayers = 2
-    static let maximumPlayers = 7
+    static let maximumPlayers = 6
 
     /// Two rows. Four players fill a square. From the fifth on, each new player sits at the right tip.
     static func slots(for count: Int) -> [TableSlot] {
@@ -99,6 +90,11 @@ enum TableLayout {
         return rect.insetBy(dx: gap, dy: gap)
     }
 
+    /// Top row faces the players sitting opposite the iPad. Bottom row stays upright.
+    static func defaultQuarterTurns(row: Int) -> Int {
+        row == 0 ? 2 : 0
+    }
+
     /// Clockwise around the table: across the top, then back along the bottom.
     static func turnOrder(for count: Int) -> [Int] {
         let seats = slots(for: count)
@@ -119,21 +115,23 @@ struct Preset: Codable, Identifiable, Equatable {
     var name: String
     var playerCount: Int
     var startingLife: Int
-    var planechase: Bool
     var secondsPerPlayer: Int
+    var bonusSeconds: Int?
 }
 
 struct AppSettings: Codable, Equatable {
     var playerCount: Int
     var startingLife: Int
-    var planechase: Bool
     var secondsPerPlayer: Int
+    var bonusSeconds: Int?
+    var appliedClockDefault: Bool?
 
     static let standard = AppSettings(
         playerCount: 4,
         startingLife: 40,
-        planechase: false,
-        secondsPerPlayer: 0
+        secondsPerPlayer: 15 * 60,
+        bonusSeconds: 0,
+        appliedClockDefault: true
     )
 
     func asPreset(name: String) -> Preset {
@@ -142,8 +140,8 @@ struct AppSettings: Codable, Equatable {
             name: name,
             playerCount: playerCount,
             startingLife: startingLife,
-            planechase: planechase,
-            secondsPerPlayer: secondsPerPlayer
+            secondsPerPlayer: secondsPerPlayer,
+            bonusSeconds: bonusSeconds
         )
     }
 }
@@ -173,6 +171,7 @@ struct GamePlayer: Codable, Identifiable, Equatable {
     var eliminationReason: String?
     var timeRemaining: Int
     var damages: [DamageMark]
+    var quarterTurns: Int? = nil
 
     var deckName: String {
         let names = commanders.map(\.name).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
@@ -181,28 +180,6 @@ struct GamePlayer: Codable, Identifiable, Equatable {
 
     func damage(from player: UUID, commander: UUID) -> Int {
         damages.first { $0.fromPlayer == player && $0.commanderID == commander }?.amount ?? 0
-    }
-}
-
-enum PlanarRoll: String, Codable, Equatable {
-    case blank
-    case planeswalk
-    case chaos
-
-    var title: String {
-        switch self {
-        case .blank: return "Em branco"
-        case .planeswalk: return "Planeswalk"
-        case .chaos: return "Caos"
-        }
-    }
-
-    static func roll() -> PlanarRoll {
-        switch Int.random(in: 0..<6) {
-        case 0: return .planeswalk
-        case 1: return .chaos
-        default: return .blank
-        }
     }
 }
 
@@ -219,6 +196,12 @@ struct UndoMark: Codable, Equatable {
 struct MatchPlayer: Codable, Equatable {
     var name: String
     var commander: String
+    var life: Int?
+    var poison: Int?
+    var experience: Int?
+    var rad: Int?
+    var eliminated: Bool?
+    var eliminationReason: String?
 }
 
 struct MatchRecord: Codable, Identifiable, Equatable {
@@ -238,15 +221,31 @@ struct DeckStat: Identifiable, Equatable {
     var id: String { "\(name)|\(commander)" }
 }
 
+enum MoveKind: String, Codable, Equatable {
+    case life
+    case poison
+    case experience
+    case rad
+}
+
+struct LifeEvent: Codable, Identifiable, Equatable {
+    var id: UUID
+    var date: Date
+    var playerID: UUID
+    var playerName: String
+    var delta: Int
+    var lifeAfter: Int
+    var kind: MoveKind?
+}
+
 struct GameSession: Codable, Identifiable, Equatable {
     var id: UUID
     var players: [GamePlayer]
     var activeIndex: Int
     var startingLife: Int
     var secondsPerPlayer: Int
-    var planechase: Bool
-    var planeName: String
-    var lastRoll: PlanarRoll?
+    var bonusSeconds: Int?
+    var lifeLog: [LifeEvent]?
     var startedAt: Date
     var finished: Bool
     var autoFinished: Bool
@@ -268,14 +267,6 @@ struct GameSession: Codable, Identifiable, Equatable {
                 activeIndex = index
                 return
             }
-        }
-    }
-
-    mutating func rollPlane() {
-        let roll = PlanarRoll.roll()
-        lastRoll = roll
-        if roll == .planeswalk {
-            planeName = ""
         }
     }
 
@@ -416,7 +407,18 @@ struct GameSession: Codable, Identifiable, Equatable {
             date: Date(),
             winnerName: isDraw ? nil : winner?.name,
             winnerCommander: isDraw ? nil : winner?.deckName,
-            players: players.map { MatchPlayer(name: $0.name, commander: $0.deckName) }
+            players: players.map {
+                MatchPlayer(
+                    name: $0.name,
+                    commander: $0.deckName,
+                    life: $0.life,
+                    poison: $0.poison,
+                    experience: $0.experience,
+                    rad: $0.rad,
+                    eliminated: $0.isEliminated,
+                    eliminationReason: $0.eliminationReason
+                )
+            }
         )
     }
 

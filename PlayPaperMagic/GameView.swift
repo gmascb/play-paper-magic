@@ -4,11 +4,27 @@ struct OptionsRequest: Identifiable {
     var id: UUID
 }
 
+private enum TablePrompt: Identifiable {
+    case save
+    case concede(UUID, String)
+
+    var id: String {
+        switch self {
+        case .save:
+            return "save"
+        case .concede(let playerID, _):
+            return "concede-\(playerID.uuidString)"
+        }
+    }
+}
+
 struct GameView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.scenePhase) private var scenePhase
     @State private var showMesa = false
-    @State private var optionsRequest: OptionsRequest?
+    @State private var showHistory = false
+    @State private var colorRequest: OptionsRequest?
+    @State private var prompt: TablePrompt?
 
     private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -25,21 +41,34 @@ struct GameView: View {
                             PlayerPanelView(
                                 playerID: player.id,
                                 isActive: game.activeIndex == index && !game.finished,
-                                onOptions: { optionsRequest = OptionsRequest(id: player.id) }
+                                onColor: { colorRequest = OptionsRequest(id: player.id) },
+                                onConcede: { prompt = .concede(player.id, player.name) }
                             )
-                            .frame(width: rect.width, height: rect.height)
-                            .position(x: rect.midX, y: rect.midY)
+                            .seatRotation(
+                                quarterTurns: player.quarterTurns ?? TableLayout.defaultQuarterTurns(row: slot.row),
+                                in: rect
+                            )
                         }
                     }
 
                     if game.finished {
                         resultCard(game)
+                            .onAppear { offerToSave(game) }
                     } else if showMesa {
                         Color.black.opacity(0.45)
                             .ignoresSafeArea()
-                            .onTapGesture { showMesa = false }
-                        mesaCard(game)
-                            .frame(maxWidth: 460)
+                            .onTapGesture {
+                                showMesa = false
+                                showHistory = false
+                            }
+                        Group {
+                            if showHistory {
+                                historyCard(game)
+                            } else {
+                                mesaCard(game)
+                            }
+                        }
+                        .frame(maxWidth: 460)
                     } else {
                         Button(action: { showMesa = true }) {
                             Text("Mesa")
@@ -50,10 +79,18 @@ struct GameView: View {
                                 .background(Capsule().fill(Theme.amber))
                         }
                     }
+
+                    if !game.finished && !showMesa {
+                        ForEach(Array(game.players.enumerated()), id: \.element.id) { index, player in
+                            if slots.indices.contains(index) {
+                                rotateControl(player, slot: slots[index], in: geo.size)
+                            }
+                        }
+                    }
                 }
             }
         }
-        .ignoresSafeArea()
+        .ignoresSafeArea(edges: .top)
         .statusBarHidden(true)
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
         .onDisappear {
@@ -61,16 +98,76 @@ struct GameView: View {
             store.saveNow()
         }
         .onReceive(timer) { _ in
-            guard scenePhase == .active, !showMesa, optionsRequest == nil else { return }
+            guard scenePhase == .active, !showMesa, colorRequest == nil, prompt == nil else { return }
             store.tick()
         }
         .onChange(of: scenePhase) { phase in
             if phase != .active { store.saveNow() }
         }
-        .fullScreenCover(item: $optionsRequest) { request in
-            OptionsHost(playerID: request.id)
+        .fullScreenCover(item: $colorRequest) { request in
+            PlayerColorView(playerID: request.id)
                 .environmentObject(store)
         }
+        .alert(item: $prompt) { item in
+            switch item {
+            case .save:
+                return Alert(
+                    title: Text("Salvar o resultado?"),
+                    message: Text(saveMessage),
+                    primaryButton: .default(Text("Salvar")) { store.recordResult() },
+                    secondaryButton: .cancel(Text("Agora não")) { store.skipResult() }
+                )
+            case .concede(let playerID, let name):
+                return Alert(
+                    title: Text("Desistir?"),
+                    message: Text("\(name) sai desta partida."),
+                    primaryButton: .destructive(Text("Desistir")) { store.concede(playerID: playerID) },
+                    secondaryButton: .cancel(Text("Cancelar"))
+                )
+            }
+        }
+    }
+
+    private func rotateControl(_ player: GamePlayer, slot: TableSlot, in size: CGSize) -> some View {
+        let ink = inkColor(on: player.colorHex)
+        let point = rotateAnchor(slot, in: size)
+        return Button(action: { store.rotateSeat(playerID: player.id) }) {
+            Image(systemName: "rotate.right")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundColor(ink)
+                .frame(width: 28, height: 28)
+                .background(Circle().fill(Color(hex: player.colorHex)))
+                .overlay(Circle().stroke(Color.black.opacity(0.45), lineWidth: 1))
+        }
+        .buttonStyle(PlainButtonStyle())
+        .accessibilityLabel("Girar \(player.name)")
+        .position(x: point.x, y: point.y)
+    }
+
+    /// Stays on the screen, beside Mesa, on the side of that seat. Turning the seat does not move it.
+    private func rotateAnchor(_ slot: TableSlot, in size: CGSize) -> CGPoint {
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        let mid = CGFloat(max(slot.columns - 1, 0)) / 2
+        let columnOffset = CGFloat(slot.column) - mid
+        let x = center.x + columnOffset * 52
+        let y = center.y + (slot.row == 0 ? -38 : 38)
+        return CGPoint(x: x, y: y)
+    }
+
+    private var saveMessage: String {
+        guard let game = store.game else { return "A partida entra na aba Resultados." }
+        if game.isDraw { return "O empate entra na aba Resultados." }
+        let winner = game.players.first { $0.id == game.winnerID }
+        let name = winner?.name ?? "O vencedor"
+        if let deck = winner?.deckName, !deck.isEmpty, deck != "Sem comandante" {
+            return "\(name) venceu com \(deck). A vitória entra na aba Resultados."
+        }
+        return "\(name) venceu. A vitória entra na aba Resultados."
+    }
+
+    private func offerToSave(_ game: GameSession) {
+        guard store.shouldOfferResult(gameID: game.id) else { return }
+        DispatchQueue.main.async { prompt = .save }
     }
 
     private func resultCard(_ game: GameSession) -> some View {
@@ -127,32 +224,16 @@ struct GameView: View {
                     .foregroundColor(Theme.amber)
             }
 
-            if game.planechase {
-                Text("Plano atual")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.55))
-                TextField("Nome do plano", text: planeBinding)
-                    .textFieldStyle(RoundedBorderTextFieldStyle())
-                Button("Rolar dado planar") {
-                    store.rollPlane()
-                    Haptic.tap()
+            Button(action: { showHistory = true }) {
+                HStack {
+                    Text("Histórico")
+                    Spacer()
+                    Image(systemName: "chevron.right")
                 }
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundColor(Theme.amber)
-                if let roll = game.lastRoll {
-                    Text(roll.title)
-                        .font(.system(size: 22, weight: .bold))
-                        .foregroundColor(.white)
-                    Text(rollHint(roll))
-                        .font(.system(size: 14))
-                        .foregroundColor(.white.opacity(0.65))
-                }
-                Text("O dado tem 4 faces em branco, 1 planeswalk e 1 caos. O nome do plano fica com a mesa — o app não traz o texto das cartas.")
-                    .font(.system(size: 13))
-                    .foregroundColor(.white.opacity(0.45))
-                Link("Regras de Planechase", destination: URL(string: "https://mtg.fandom.com/wiki/Planechase")!)
-                    .font(.system(size: 14))
             }
+            .buttonStyle(PlainButtonStyle())
 
             Text("Encerrar partida")
                 .font(.system(size: 13, weight: .semibold))
@@ -161,6 +242,7 @@ struct GameView: View {
                 Button(player.name) {
                     store.endManually(winnerID: player.id)
                     showMesa = false
+                    showHistory = false
                 }
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundColor(.white)
@@ -168,42 +250,98 @@ struct GameView: View {
             Button("Empate") {
                 store.endManually(winnerID: nil)
                 showMesa = false
+                showHistory = false
             }
             .foregroundColor(.white.opacity(0.8))
 
             Button("Recolher mesa") {
                 showMesa = false
-                store.showingGame = false
+                showHistory = false
+                store.tab = .home
             }
             .font(.system(size: 16, weight: .semibold))
             .foregroundColor(Theme.amber)
         }
         .padding(22)
+        .frame(maxWidth: 480)
         .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color(hex: "#1A1E24")))
         .padding(24)
     }
 
-    private var planeBinding: Binding<String> {
-        Binding(
-            get: { store.game?.planeName ?? "" },
-            set: { store.setPlaneName($0) }
-        )
+    private func historyCard(_ game: GameSession) -> some View {
+        let moves = (game.lifeLog ?? []).reversed()
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Histórico")
+                    .font(.system(size: 24, weight: .bold))
+                    .foregroundColor(.white)
+                Spacer()
+                Button("Voltar") { showHistory = false }
+                    .foregroundColor(Theme.amber)
+            }
+            if moves.isEmpty {
+                Text("Nenhuma alteração ainda.")
+                    .font(.system(size: 15))
+                    .foregroundColor(.white.opacity(0.7))
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(Array(moves)) { event in
+                            HStack(spacing: 8) {
+                                Text(LifeClock.string(from: event.date))
+                                    .font(.system(size: 13, weight: .medium, design: .monospaced))
+                                    .foregroundColor(.white.opacity(0.45))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(event.playerName)
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundColor(.white)
+                                        .lineLimit(1)
+                                    Text(moveTitle(event))
+                                        .font(.system(size: 13))
+                                        .foregroundColor(.white.opacity(0.55))
+                                }
+                                Spacer(minLength: 8)
+                                Text(signed(event.delta))
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundColor(event.delta < 0 ? Color(hex: "#FF8D86") : Theme.amber)
+                                Text("\(event.lifeAfter)")
+                                    .font(.system(size: 15))
+                                    .foregroundColor(.white.opacity(0.7))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(22)
+        .frame(maxWidth: 520, maxHeight: 640)
+        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color(hex: "#1A1E24")))
+        .padding(24)
     }
 
-    private func rollHint(_ roll: PlanarRoll) -> String {
-        switch roll {
-        case .blank: return "Nada acontece."
-        case .planeswalk: return "A mesa anda de plano. Escreva o nome do novo plano."
-        case .chaos: return "Role o caos do plano atual na carta."
+    private func moveTitle(_ event: LifeEvent) -> String {
+        switch event.kind ?? .life {
+        case .life: return "Vida"
+        case .poison: return "Veneno"
+        case .experience: return "XP"
+        case .rad: return "Rad"
         }
     }
-}
 
-struct OptionsHost: View {
-    var playerID: UUID
-
-    var body: some View {
-        PlayerOptionsView(playerID: playerID)
-            .background(Theme.background.ignoresSafeArea())
+    private func signed(_ value: Int) -> String {
+        value > 0 ? "+\(value)" : "\(value)"
     }
 }
+
+private enum LifeClock {
+    static let formatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
+
+    static func string(from date: Date) -> String {
+        formatter.string(from: date)
+    }
+}
+
