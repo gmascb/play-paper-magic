@@ -51,6 +51,48 @@ struct ScreenBackground: ViewModifier {
 
 extension View {
     func screenBackground() -> some View { modifier(ScreenBackground()) }
+    func feltBackground() -> some View { modifier(FeltScreen()) }
+}
+
+private struct FeltScreen: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(FeltBackground().ignoresSafeArea())
+    }
+}
+
+struct FeltBackground: View {
+    var body: some View {
+        ZStack {
+            Color(hex: "#4A2C22")
+            ManaCluster()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(false)
+    }
+}
+
+private struct ManaCluster: View {
+    private let bead: CGFloat = 22
+
+    var body: some View {
+        ZStack {
+            beadView(Color(hex: "#C4A56A")).offset(y: -34)
+            beadView(Color(hex: "#3E7344")).offset(x: -30, y: -6)
+            beadView(Color(hex: "#3A6484")).offset(x: 30, y: -6)
+            beadView(Color(hex: "#8E3A32")).offset(x: -16, y: 26)
+            beadView(Color(hex: "#2A2A2A")).offset(x: 16, y: 26)
+        }
+        .frame(width: 110, height: 100)
+    }
+
+    private func beadView(_ color: Color) -> some View {
+        Circle()
+            .fill(color)
+            .frame(width: bead, height: bead)
+            .overlay(Circle().stroke(Color.black.opacity(0.22), lineWidth: 1))
+    }
 }
 
 struct MenuCard: View {

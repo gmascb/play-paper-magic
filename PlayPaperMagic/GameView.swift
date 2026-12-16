@@ -25,6 +25,7 @@ struct GameView: View {
     @State private var showHistory = false
     @State private var colorRequest: OptionsRequest?
     @State private var prompt: TablePrompt?
+    @State private var askRestart = false
 
     private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -98,7 +99,7 @@ struct GameView: View {
             store.saveNow()
         }
         .onReceive(timer) { _ in
-            guard scenePhase == .active, !showMesa, colorRequest == nil, prompt == nil else { return }
+            guard scenePhase == .active, !showMesa, colorRequest == nil, prompt == nil, !askRestart else { return }
             store.tick()
         }
         .onChange(of: scenePhase) { phase in
@@ -126,6 +127,17 @@ struct GameView: View {
                 )
             }
         }
+        .background(
+            RestartAlert(isPresented: $askRestart, onSave: {
+                showMesa = false
+                showHistory = false
+                store.restart(saveCurrent: true)
+            }, onDiscard: {
+                showMesa = false
+                showHistory = false
+                store.restart(saveCurrent: false)
+            })
+        )
     }
 
     private func rotateControl(_ player: GamePlayer, slot: TableSlot, in size: CGSize) -> some View {
@@ -235,6 +247,10 @@ struct GameView: View {
             }
             .buttonStyle(PlainButtonStyle())
 
+            Button("Reiniciar partida") { askRestart = true }
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundColor(Theme.amber)
+
             Text("Encerrar partida")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundColor(.white.opacity(0.55))
@@ -330,6 +346,68 @@ struct GameView: View {
 
     private func signed(_ value: Int) -> String {
         value > 0 ? "+\(value)" : "\(value)"
+    }
+}
+
+private struct RestartAlert: UIViewControllerRepresentable {
+    @Binding var isPresented: Bool
+    var onSave: () -> Void
+    var onDiscard: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIViewController(context: Context) -> UIViewController {
+        let controller = UIViewController()
+        controller.view.backgroundColor = .clear
+        controller.view.isUserInteractionEnabled = false
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIViewController, context: Context) {
+        guard isPresented else {
+            if let alert = context.coordinator.alert {
+                context.coordinator.alert = nil
+                alert.dismiss(animated: true)
+            }
+            return
+        }
+        guard context.coordinator.alert == nil, controller.presentedViewController == nil else { return }
+        let alert = UIAlertController(
+            title: "Reiniciar a partida?",
+            message: "Quer salvar o resultado desta mesa antes de recomeçar?",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "Salvar", style: .default) { _ in
+            context.coordinator.alert = nil
+            isPresented = false
+            onSave()
+        })
+        alert.addAction(UIAlertAction(title: "Sem salvar", style: .default) { _ in
+            context.coordinator.alert = nil
+            isPresented = false
+            onDiscard()
+        })
+        alert.addAction(UIAlertAction(title: "Cancelar", style: .cancel) { _ in
+            context.coordinator.alert = nil
+            isPresented = false
+        })
+        context.coordinator.alert = alert
+        DispatchQueue.main.async {
+            guard isPresented, context.coordinator.alert === alert else { return }
+            guard let presenter = topPresenter(from: controller), presenter.presentedViewController == nil else { return }
+            presenter.present(alert, animated: true)
+        }
+    }
+
+    private func topPresenter(from controller: UIViewController) -> UIViewController? {
+        let root = controller.view.window?.rootViewController ?? controller
+        var top = root
+        while let presented = top.presentedViewController { top = presented }
+        return top
+    }
+
+    final class Coordinator {
+        var alert: UIAlertController?
     }
 }
 

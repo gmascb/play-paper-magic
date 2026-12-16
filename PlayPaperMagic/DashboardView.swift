@@ -71,10 +71,10 @@ struct DashboardView: View {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack(alignment: .top) {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(match.winnerName.map { "\($0) venceu" } ?? "Empate")
+                                    Text(matchTitle(match))
                                         .font(.system(size: 16, weight: .semibold))
                                         .foregroundColor(.white)
-                                    if let commander = match.winnerCommander, match.winnerName != nil {
+                                    if match.interrupted != true, let commander = match.winnerCommander, match.winnerName != nil {
                                         Text(commander)
                                             .font(.system(size: 14))
                                             .foregroundColor(.white.opacity(0.62))
@@ -118,20 +118,25 @@ struct DashboardView: View {
             .padding(24)
             .padding(.bottom, 160)
         }
-        .screenBackground()
+        .feltBackground()
         .navigationBarTitle("Resultados", displayMode: .inline)
         .alert(item: $prompt) { item in
             switch item {
             case .clear:
                 return Alert(
                     title: Text("Apagar o histórico?"),
-                    message: Text("As vitórias salvas neste iPad somem."),
+                    message: Text("As vitórias salvas neste aparelho somem."),
                     primaryButton: .destructive(Text("Apagar")) { store.clearHistory() },
                     secondaryButton: .cancel(Text("Cancelar"))
                 )
             case .row(let id):
                 let match = store.history.first { $0.id == id }
-                let title = match?.winnerName.map { "Apagar a vitória de \($0)?" } ?? "Apagar este empate?"
+                let title: String
+                if match?.interrupted == true {
+                    title = "Apagar este resultado?"
+                } else {
+                    title = match?.winnerName.map { "Apagar a vitória de \($0)?" } ?? "Apagar este empate?"
+                }
                 return Alert(
                     title: Text(title),
                     message: Text("Essa linha sai de Resultados. O resto do histórico fica."),
@@ -140,6 +145,11 @@ struct DashboardView: View {
                 )
             }
         }
+    }
+
+    private func matchTitle(_ match: MatchRecord) -> String {
+        if match.interrupted == true { return "Partida reiniciada" }
+        return match.winnerName.map { "\($0) venceu" } ?? "Empate"
     }
 
     private func statusLine(_ player: MatchPlayer) -> String? {

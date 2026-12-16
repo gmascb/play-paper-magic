@@ -6,7 +6,11 @@ DERIVED := build/DerivedData
 APP := $(DERIVED)/Build/Products/Debug-iphonesimulator/$(SCHEME).app
 UDID := $(shell xcrun simctl list devices available | sed -n 's/.*$(SIMULATOR) (\([A-F0-9-]*\)).*/\1/p' | head -1)
 
-.PHONY: start stop rebuild build boot install launch
+DEVICE_DERIVED := build/DerivedDataDevice
+DEVICE_APP := $(DEVICE_DERIVED)/Build/Products/Release-iphoneos/$(SCHEME).app
+IPA := build/PlayPaperMagic.ipa
+
+.PHONY: start stop rebuild build boot install launch ipa
 
 start:
 	@echo "==> Compilando"
@@ -57,3 +61,26 @@ install: boot
 launch: boot
 	xcrun simctl terminate $(UDID) $(BUNDLE) >/dev/null 2>&1 || true
 	xcrun simctl launch $(UDID) $(BUNDLE)
+
+ipa:
+	@echo "==> Compilando para iPhone e iPad"
+	xcodebuild \
+		-project $(PROJECT) \
+		-scheme $(SCHEME) \
+		-sdk iphoneos \
+		-configuration Release \
+		-destination 'generic/platform=iOS' \
+		-derivedDataPath $(DEVICE_DERIVED) \
+		CODE_SIGNING_ALLOWED=NO \
+		CODE_SIGNING_REQUIRED=NO \
+		CODE_SIGN_IDENTITY="" \
+		build
+	@echo "==> Empacotando $(IPA)"
+	rm -rf build/Payload
+	mkdir -p build/Payload
+	ditto "$(DEVICE_APP)" "build/Payload/$(SCHEME).app"
+	codesign --force --sign - --timestamp=none "build/Payload/$(SCHEME).app"
+	rm -f "$(IPA)"
+	cd build && zip -qry PlayPaperMagic.ipa Payload
+	rm -rf build/Payload
+	@echo "Instalador pronto: $(IPA)"

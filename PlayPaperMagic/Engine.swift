@@ -211,6 +211,7 @@ struct MatchRecord: Codable, Identifiable, Equatable {
     var winnerName: String?
     var winnerCommander: String?
     var players: [MatchPlayer]
+    var interrupted: Bool?
 }
 
 struct DeckStat: Identifiable, Equatable {
@@ -270,14 +271,15 @@ struct GameSession: Codable, Identifiable, Equatable {
         }
     }
 
-    mutating func changeDamage(to target: UUID, from opponent: UUID, commander: UUID, delta: Int) {
-        guard !finished, let targetIndex = players.firstIndex(where: { $0.id == target }) else { return }
-        guard let commanderName = commanderName(player: opponent, commander: commander) else { return }
+    @discardableResult
+    mutating func changeDamage(to target: UUID, from opponent: UUID, commander: UUID, delta: Int) -> Int {
+        guard !finished, let targetIndex = players.firstIndex(where: { $0.id == target }) else { return 0 }
+        guard let commanderName = commanderName(player: opponent, commander: commander) else { return 0 }
         var marks = players[targetIndex].damages
         let existing = marks.firstIndex { $0.fromPlayer == opponent && $0.commanderID == commander }
         let before = existing.map { marks[$0].amount } ?? 0
         let after = max(0, before + delta)
-        if after == before { return }
+        if after == before { return 0 }
         if after == 0, let existing {
             marks.remove(at: existing)
         } else if let existing {
@@ -286,6 +288,8 @@ struct GameSession: Codable, Identifiable, Equatable {
             marks.append(DamageMark(id: UUID(), fromPlayer: opponent, commanderID: commander, amount: after))
         }
         players[targetIndex].damages = marks
+        let lifeDelta = before - after
+        players[targetIndex].life += lifeDelta
         if before < 21 && after >= 21 {
             knockOut(
                 targetIndex,
@@ -300,6 +304,7 @@ struct GameSession: Codable, Identifiable, Equatable {
                 )
             )
         }
+        return lifeDelta
     }
 
     mutating func concede(playerID: UUID) {
@@ -384,6 +389,8 @@ struct GameSession: Codable, Identifiable, Equatable {
         switch undo.kind {
         case .damage:
             if let from = undo.fromPlayer, let commander = undo.commanderID, let previous = undo.previousDamage {
+                let current = players[index].damage(from: from, commander: commander)
+                players[index].life += current - previous
                 if previous == 0 {
                     players[index].damages.removeAll { $0.fromPlayer == from && $0.commanderID == commander }
                 } else if let mark = players[index].damages.firstIndex(where: { $0.fromPlayer == from && $0.commanderID == commander }) {
@@ -453,7 +460,7 @@ enum MatchStats {
                 guard seen.insert(key).inserted else { continue }
                 var row = rows[key] ?? DeckStat(name: player.name, commander: player.commander, wins: 0, games: 0)
                 row.games += 1
-                if match.winnerName == player.name && match.winnerCommander == player.commander {
+                if match.interrupted != true && match.winnerName == player.name && match.winnerCommander == player.commander {
                     row.wins += 1
                 }
                 rows[key] = row

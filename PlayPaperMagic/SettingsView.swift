@@ -27,17 +27,17 @@ struct SettingsView: View {
                     .font(.system(size: 15))
                     .foregroundColor(.white.opacity(0.62))
 
-                Text("Tudo fica neste iPad. O app não usa internet e não instala biblioteca nenhuma.")
+                Text("Tudo fica neste aparelho. O app não usa internet e não instala biblioteca nenhuma.")
                     .font(.system(size: 15))
                     .foregroundColor(.white.opacity(0.62))
 
-                Text("Play Paper Magic 1.0 · iPadOS 15 ou mais novo")
+                Text("Play Paper Magic 1.0 · iOS 15 ou mais novo")
                     .font(.system(size: 13))
                     .foregroundColor(.white.opacity(0.4))
             }
             .padding(24)
         }
-        .screenBackground()
+        .feltBackground()
         .navigationBarTitle("Ajustes", displayMode: .inline)
     }
 

@@ -94,7 +94,7 @@ struct HomeView: View {
 
                 Spacer(minLength: 0)
             }
-            .screenBackground()
+            .feltBackground()
             .navigationBarHidden(true)
         }
         .navigationViewStyle(StackNavigationViewStyle())

@@ -374,13 +374,42 @@ final class AppStore: ObservableObject {
                   game.players[index].commanders.count > 1 else { return }
             game.players[index].commanders.removeAll { $0.id == commanderID }
             for playerIndex in game.players.indices {
+                let dealt = game.players[playerIndex].damages
+                    .filter { $0.commanderID == commanderID }
+                    .reduce(0) { $0 + $1.amount }
+                if dealt > 0 {
+                    game.players[playerIndex].life += dealt
+                }
                 game.players[playerIndex].damages.removeAll { $0.commanderID == commanderID }
             }
         }
     }
 
     func changeDamage(to target: UUID, from opponent: UUID, commander: UUID, delta: Int) {
-        mutate { $0.changeDamage(to: target, from: opponent, commander: commander, delta: delta) }
+        let now = Date()
+        var burst = 0
+        var applied = false
+        mutate { game in
+            let lifeDelta = game.changeDamage(to: target, from: opponent, commander: commander, delta: delta)
+            guard lifeDelta != 0, let index = game.players.firstIndex(where: { $0.id == target }) else { return }
+            applied = true
+            var log = game.lifeLog ?? []
+            burst = recordChange(
+                in: &log,
+                player: game.players[index],
+                kind: .life,
+                delta: lifeDelta,
+                after: game.players[index].life,
+                now: now
+            )
+            game.lifeLog = log
+        }
+        guard applied else { return }
+        if burst == 0 {
+            lifePulses[target] = nil
+        } else {
+            lifePulses[target] = LifePulse(delta: burst, token: UUID(), updated: now, eventID: nil)
+        }
     }
 
     func passPriority() {
@@ -400,6 +429,43 @@ final class AppStore: ObservableObject {
 
     func rejoin(playerID: UUID) {
         mutate { $0.rejoin(playerID: playerID) }
+    }
+
+    func restart(saveCurrent: Bool) {
+        guard var current = game else { return }
+        if saveCurrent {
+            var record = current.makeRecord()
+            record.interrupted = true
+            record.winnerName = nil
+            record.winnerCommander = nil
+            history.insert(record, at: 0)
+            if history.count > 500 {
+                history = Array(history.prefix(500))
+            }
+        }
+        for index in current.players.indices {
+            current.players[index].life = current.startingLife
+            current.players[index].poison = 0
+            current.players[index].experience = 0
+            current.players[index].rad = 0
+            current.players[index].isEliminated = false
+            current.players[index].eliminationReason = nil
+            current.players[index].timeRemaining = current.secondsPerPlayer
+            current.players[index].damages = []
+        }
+        current.id = UUID()
+        current.activeIndex = 0
+        current.lifeLog = []
+        current.startedAt = Date()
+        current.finished = false
+        current.autoFinished = false
+        current.isDraw = false
+        current.winnerID = nil
+        current.lastUndo = nil
+        game = current
+        lifePulses = [:]
+        skippedResultID = nil
+        saveNow()
     }
 
     func endManually(winnerID: UUID?) {
